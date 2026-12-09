@@ -1,6 +1,5 @@
-
 {
-  "name": "username-hunter",
+  "name": "roblox-username-checker",
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
