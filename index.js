@@ -1,283 +1,345 @@
-
 const { Telegraf, Markup } = require("telegraf");
 
-const CONFIG = {
-  TOKEN:9067747394:AAGBrjX4tjErj_KXcSXN_9RXgHzG_83Vtgs process.env.BOT_TOKEN,
-  API_ID:37117100 process.env.API_ID,
-  API_HASH:48855fc87187d0ece714061 process.env.API_HASH,
-  CHANNEL: "-1005887704755",
-  ADMINS: (process.env.ADMIN_IDS || "7964154412")
-    .split(",").map(x => x.trim()).filter(Boolean)
-};
+const BOT_TOKEN =9067747394:AAGBrjX4tjErj_KXcSXN_9RXgHzG_83Vtgs process.env.BOT_TOKEN;
+const CHANNEL_ID = process.env.CHANNEL_ID || "-1005887704755";
+const ADMIN_IDS = (process.env.ADMIN_IDS || "7964154412")
+  .split(",")
+  .map(x => x.trim())
+  .filter(Boolean);
 
-if (!CONFIG.TOKEN) {
-  console.error("BOT_TOKEN is missing!");
-  process.exit(1);
+const CHECK_DELAY = 3000;
+const BIRTHDAY = process.env.ROBLOX_CHECK_BIRTHDAY || "2000-01-01";
+
+if (!BOT_TOKEN) {
+  throw new Error("Missing BOT_TOKEN environment variable");
 }
 
-const bot = new Telegraf(CONFIG.TOKEN);
-const candidates = new Map();
-let nextId = 1;
+const bot = new Telegraf(BOT_TOKEN);
+
+let scanning = false;
+let checked = 0;
+let available = 0;
+let errors = 0;
+let scanTask = null;
 
 const words = [
-  "nova","vex","zen","neo","void","lunar","pixel","ghost",
-  "prime","royal","orbit","alpha","frost","cloud","rapid",
-  "cyber","nexus","drift","echo","shadow","blaze","storm",
-  "matrix","vertex","quantum","silent","legend","vision",
-  "phantom","stellar","infinite","crystal","night","vortex",
-  "hunter","silver","golden","arctic","velvet","astral"
+  "vanta", "zyro", "nex", "lunar", "void", "crypt",
+  "nova", "aero", "onyx", "zen", "echo", "frost",
+  "pixel", "orbit", "raven", "kairo", "drift", "astro",
+  "velox", "nox", "blitz", "azure", "ember", "quant"
 ];
 
-function isAdmin(ctx) {
-  return CONFIG.ADMINS.includes(String(ctx.from.id));
+const endings = [
+  "x", "z", "io", "ly", "ex", "ify", "q",
+  "xo", "v", "on", "ix", "zz", "hub"
+];
+
+const seen = new Set();
+
+function isAdmin(userId) {
+  return ADMIN_IDS.includes(String(userId));
+}
+
+function generateUsername() {
+  const a = words[Math.floor(Math.random() * words.length)];
+  const b = words[Math.floor(Math.random() * words.length)];
+  const c = endings[Math.floor(Math.random() * endings.length)];
+
+  const choices = [
+    a + b,
+    a + c,
+    a + b + c,
+    a + String(Math.floor(Math.random() * 900 + 100)),
+    b + c
+  ];
+
+  return choices[Math.floor(Math.random() * choices.length)]
+    .replace(/[^a-zA-Z0-9_]/g, "")
+    .slice(0, 20);
 }
 
 function quality(name) {
   let score = 50;
-  if (name.length <= 6) score += 20;
-  else if (name.length <= 9) score += 12;
-  if (!/[0-9]/.test(name)) score += 10;
-  if (!name.includes("_")) score += 5;
-  if (/(.)\1\1/.test(name)) score -= 15;
-  return Math.max(0, Math.min(100, score));
+
+  if (name.length <= 6) score += 25;
+  else if (name.length <= 9) score += 15;
+  else if (name.length <= 12) score += 5;
+
+  if (!/\d/.test(name)) score += 10;
+  if (!/(.)\1{2,}/.test(name)) score += 5;
+  if (/^[a-z]+$/i.test(name)) score += 10;
+
+  return Math.min(score, 100);
 }
 
-function generate(count) {
-  let added = 0;
-  let attempts = 0;
-
-  while (added < count && attempts < count * 30) {
-    attempts++;
-
-    const a = words[Math.floor(Math.random() * words.length)];
-    const b = words[Math.floor(Math.random() * words.length)];
-
-    const options = [
-      a + b,
-      a + Math.floor(10 + Math.random() * 90),
-      a.slice(0, 3) + b.slice(0, 3),
-      a + "_" + b.slice(0, 3)
-    ];
-
-    const name = options[Math.floor(Math.random() * options.length)];
-
-    if (name.length < 5 || name.length > 32) continue;
-    if ([...candidates.values()].some(c => c.name === name)) continue;
-
-    candidates.set(nextId, {
-      id: nextId,
-      name,
-      score: quality(name),
-      status: "UNVERIFIED"
-    });
-
-    nextId++;
-    added++;
-  }
-
-  return added;
-}
-
-const mainMenu = () => Markup.inlineKeyboard([
-  [
-    Markup.button.callback("Generate 25", "GEN_25"),
-    Markup.button.callback("Generate 100", "GEN_100")
-  ],
-  [Markup.button.callback("Candidates", "LIST_0")],
-  [Markup.button.callback("Statistics", "STATS")]
-]);
-
-bot.start(async ctx => {
-  if (!isAdmin(ctx)) return ctx.reply("Access denied.");
-  return ctx.reply("USERNAME HUNTER\n\nChoose an option:", mainMenu());
-});
-
-bot.command("menu", async ctx => {
-  if (!isAdmin(ctx)) return;
-  return ctx.reply("Main menu:", mainMenu());
-});
-
-bot.command("help", async ctx => {
-  if (!isAdmin(ctx)) return;
-  return ctx.reply(
-    "Use Generate to create username ideas.\n" +
-    "Open Candidates to review them.\n" +
-    "Mark availability manually before publishing."
+async function checkUsername(username) {
+  const url = new URL(
+    "https://auth.roblox.com/v1/usernames/validate"
   );
-});
 
-bot.action(/^GEN_(25|100)$/, async ctx => {
-  if (!isAdmin(ctx)) return ctx.answerCbQuery("Access denied");
+  url.searchParams.set("request.username", username);
+  url.searchParams.set("request.birthday", BIRTHDAY);
+  url.searchParams.set("request.context", "Signup");
 
-  const count = Number(ctx.match[1]);
-  const added = generate(count);
-
-  await ctx.answerCbQuery("Generated!");
-  return ctx.editMessageText(
-    `Generated ${added} username ideas.\nAll are unverified.`,
-    Markup.inlineKeyboard([
-      [Markup.button.callback("View candidates", "LIST_0")],
-      [Markup.button.callback("Main menu", "MENU")]
-    ])
-  );
-});
-
-bot.action("MENU", async ctx => {
-  if (!isAdmin(ctx)) return ctx.answerCbQuery("Access denied");
-  await ctx.answerCbQuery();
-  return ctx.editMessageText("USERNAME HUNTER", mainMenu());
-});
-
-bot.action(/^LIST_(\d+)$/, async ctx => {
-  if (!isAdmin(ctx)) return ctx.answerCbQuery("Access denied");
-
-  const page = Number(ctx.match[1]);
-  const all = [...candidates.values()].sort((a, b) => b.score - a.score);
-  const size = 5;
-  const items = all.slice(page * size, (page + 1) * size);
-
-  const rows = items.map(c => [
-    Markup.button.callback(
-      `@${c.name} | ${c.score}/100`,
-      `VIEW_${c.id}`
-    )
-  ]);
-
-  const nav = [];
-  if (page > 0) {
-    nav.push(Markup.button.callback("Previous", `LIST_${page - 1}`));
-  }
-  if ((page + 1) * size < all.length) {
-    nav.push(Markup.button.callback("Next", `LIST_${page + 1}`));
-  }
-  if (nav.length) rows.push(nav);
-
-  rows.push([Markup.button.callback("Main menu", "MENU")]);
-
-  await ctx.answerCbQuery();
-
-  return ctx.editMessageText(
-    items.length
-      ? `Candidates: ${all.length}\nPage ${page + 1}\nSelect a username:`
-      : "No candidates yet. Generate some first.",
-    Markup.inlineKeyboard(rows)
-  );
-});
-
-bot.action(/^VIEW_(\d+)$/, async ctx => {
-  if (!isAdmin(ctx)) return ctx.answerCbQuery("Access denied");
-
-  const c = candidates.get(Number(ctx.match[1]));
-  if (!c) return ctx.answerCbQuery("Candidate not found");
-
-  await ctx.answerCbQuery();
-
-  return ctx.editMessageText(
-    `Username: @${c.name}\nQuality: ${c.score}/100\nStatus: ${c.status}`,
-    Markup.inlineKeyboard([
-      [Markup.button.callback("Mark available", `AVAILABLE_${c.id}`)],
-      [Markup.button.callback("Mark taken", `TAKEN_${c.id}`)],
-      [Markup.button.callback("Publish to channel", `PUBLISH_${c.id}`)],
-      [Markup.button.callback("Back", "LIST_0")]
-    ])
-  );
-});
-
-bot.action(/^AVAILABLE_(\d+)$/, async ctx => {
-  if (!isAdmin(ctx)) return ctx.answerCbQuery("Access denied");
-
-  const c = candidates.get(Number(ctx.match[1]));
-  if (!c) return ctx.answerCbQuery("Not found");
-
-  c.status = "AVAILABLE";
-  await ctx.answerCbQuery("Marked available");
-
-  return ctx.editMessageText(
-    `@${c.name}\nQuality: ${c.score}/100\nStatus: AVAILABLE`,
-    Markup.inlineKeyboard([
-      [Markup.button.callback("Publish", `PUBLISH_${c.id}`)],
-      [Markup.button.callback("Back", `VIEW_${c.id}`)]
-    ])
-  );
-});
-
-bot.action(/^TAKEN_(\d+)$/, async ctx => {
-  if (!isAdmin(ctx)) return ctx.answerCbQuery("Access denied");
-
-  const c = candidates.get(Number(ctx.match[1]));
-  if (!c) return ctx.answerCbQuery("Not found");
-
-  c.status = "TAKEN";
-  await ctx.answerCbQuery("Marked taken");
-
-  return ctx.editMessageText(
-    `@${c.name}\nStatus: TAKEN`,
-    Markup.inlineKeyboard([
-      [Markup.button.callback("Back", `VIEW_${c.id}`)]
-    ])
-  );
-});
-
-bot.action(/^PUBLISH_(\d+)$/, async ctx => {
-  if (!isAdmin(ctx)) return ctx.answerCbQuery("Access denied");
-
-  const c = candidates.get(Number(ctx.match[1]));
-  if (!c) return ctx.answerCbQuery("Not found");
-
-  if (c.status !== "AVAILABLE") {
-    return ctx.answerCbQuery(
-      "Manually mark available first.",
-      { show_alert: true }
-    );
-  }
-
-  try {
-    await ctx.telegram.sendMessage(
-      CONFIG.CHANNEL,
-      `Verified manually available\n\n@${c.name}\nQuality: ${c.score}/100`
-    );
-
-    c.status = "PUBLISHED";
-    await ctx.answerCbQuery("Published!");
-
-    return ctx.editMessageText(`Successfully published @${c.name}`);
-  } catch (err) {
-    console.error("Publishing error:", err.message);
-    return ctx.answerCbQuery(
-      "Publishing failed. Check bot channel permissions.",
-      { show_alert: true }
-    );
-  }
-});
-
-bot.action("STATS", async ctx => {
-  if (!isAdmin(ctx)) return ctx.answerCbQuery("Access denied");
-
-  const all = [...candidates.values()];
-
-  await ctx.answerCbQuery();
-
-  return ctx.editMessageText(
-    `STATISTICS\n\n` +
-    `Total: ${all.length}\n` +
-    `Available: ${all.filter(c => c.status === "AVAILABLE").length}\n` +
-    `Taken: ${all.filter(c => c.status === "TAKEN").length}\n` +
-    `Published: ${all.filter(c => c.status === "PUBLISHED").length}\n` +
-    `Unverified: ${all.filter(c => c.status === "UNVERIFIED").length}`,
-    Markup.inlineKeyboard([
-      [Markup.button.callback("Main menu", "MENU")]
-    ])
-  );
-});
-
-bot.catch(err => console.error("Bot error:", err));
-
-bot.launch()
-  .then(() => console.log("USERNAME HUNTER STARTED"))
-  .catch(err => {
-    console.error("START FAILED:", err.message);
-    process.exit(1);
+  const response = await fetch(url, {
+    method: "GET",
+    headers: {
+      "User-Agent": "Mozilla/5.0",
+      "Accept": "application/json"
+    },
+    signal: AbortSignal.timeout(12000)
   });
 
-process.once("SIGINT", () => bot.stop("SIGINT"));
-process.once("SIGTERM", () => bot.stop("SIGTERM"));
+  if (response.status === 429) {
+    throw new Error("Roblox rate limit reached");
+  }
+
+  if (!response.ok) {
+    throw new Error(`Roblox returned HTTP ${response.status}`);
+  }
+
+  const data = await response.json();
+
+  if (data.code === 0) {
+    return { status: "AVAILABLE", message: data.message || "Validation accepted" };
+  }
+
+  if (data.code === 1) {
+    return { status: "TAKEN", message: data.message || "Username is already in use" };
+  }
+
+  if ([2, 3, 4].includes(data.code)) {
+    return { status: "INVALID", message: data.message || "Username cannot be used" };
+  }
+
+  return {
+    status: "UNKNOWN",
+    message: data.message || `Roblox validation code: ${data.code}`
+  };
+}
+
+async function postCandidate(username) {
+  const score = quality(username);
+
+  const text =
+    `🎮 ROBLOX USERNAME CANDIDATE\n\n` +
+    `👤 Username: ${username}\n` +
+    `⭐ Quality score: ${score}/100\n` +
+    `🔎 Status: NOT TESTED\n\n` +
+    `Press TEST to check it again on Roblox.`;
+
+  await bot.telegram.sendMessage(
+    CHANNEL_ID,
+    text,
+    Markup.inlineKeyboard([
+      Markup.button.callback("🧪 TEST", `test:${username}`)
+    ])
+  );
+}
+
+async function scanLoop() {
+  while (scanning) {
+    const username = generateUsername();
+
+    if (seen.has(username)) {
+      await new Promise(resolve => setTimeout(resolve, 200));
+      continue;
+    }
+
+    seen.add(username);
+    checked++;
+
+    try {
+      const result = await checkUsername(username);
+
+      if (result.status === "AVAILABLE") {
+        available++;
+        await postCandidate(username);
+      } else if (result.status === "UNKNOWN") {
+        errors++;
+      }
+    } catch (error) {
+      errors++;
+
+      console.error("Check error:", error.message);
+
+      if (error.message.includes("rate limit")) {
+        scanning = false;
+        break;
+      }
+    }
+
+    await new Promise(resolve => setTimeout(resolve, CHECK_DELAY));
+  }
+}
+
+bot.start(async ctx => {
+  await ctx.reply(
+    "🤖 Roblox Username Checker\n\n" +
+    "Use the buttons below to control the checker.",
+    Markup.inlineKeyboard([
+      [
+        Markup.button.callback("▶️ Start scan", "start_scan"),
+        Markup.button.callback("⏹ Stop scan", "stop_scan")
+      ],
+      [
+        Markup.button.callback("📊 Statistics", "stats")
+      ]
+    ])
+  );
+});
+
+bot.command("startscan", async ctx => {
+  if (!isAdmin(ctx.from.id)) {
+    return ctx.reply("You are not authorized.");
+  }
+
+  if (scanning) {
+    return ctx.reply("Scanner is already running.");
+  }
+
+  scanning = true;
+  scanTask = scanLoop();
+
+  await ctx.reply("✅ Scanner started. Results will appear in your channel.");
+});
+
+bot.command("stop", async ctx => {
+  if (!isAdmin(ctx.from.id)) {
+    return ctx.reply("You are not authorized.");
+  }
+
+  scanning = false;
+  await ctx.reply("⏹ Scanner stopped.");
+});
+
+bot.command("stats", async ctx => {
+  if (!isAdmin(ctx.from.id)) {
+    return ctx.reply("You are not authorized.");
+  }
+
+  await ctx.reply(
+    `📊 BOT STATISTICS\n\n` +
+    `Checked: ${checked}\n` +
+    `Available: ${available}\n` +
+    `Errors: ${errors}\n` +
+    `Scanner: ${scanning ? "RUNNING" : "STOPPED"}`
+  );
+});
+
+bot.action("start_scan", async ctx => {
+  if (!isAdmin(ctx.from.id)) {
+    return ctx.answerCbQuery("Not authorized.", { show_alert: true });
+  }
+
+  if (scanning) {
+    return ctx.answerCbQuery("Scanner is already running.");
+  }
+
+  scanning = true;
+  scanTask = scanLoop();
+
+  await ctx.answerCbQuery("Scanner started.");
+  await ctx.reply("✅ Scanner started.");
+});
+
+bot.action("stop_scan", async ctx => {
+  if (!isAdmin(ctx.from.id)) {
+    return ctx.answerCbQuery("Not authorized.", { show_alert: true });
+  }
+
+  scanning = false;
+
+  await ctx.answerCbQuery("Scanner stopped.");
+  await ctx.reply("⏹ Scanner stopped.");
+});
+
+bot.action("stats", async ctx => {
+  if (!isAdmin(ctx.from.id)) {
+    return ctx.answerCbQuery("Not authorized.", { show_alert: true });
+  }
+
+  await ctx.answerCbQuery("Statistics sent.");
+  await ctx.reply(
+    `📊 STATISTICS\n\n` +
+    `Checked: ${checked}\n` +
+    `Available: ${available}\n` +
+    `Errors: ${errors}\n` +
+    `Scanner: ${scanning ? "RUNNING" : "STOPPED"}`
+  );
+});
+
+bot.action(/^test:(.+)$/, async ctx => {
+  const username = ctx.match[1];
+
+  if (!isAdmin(ctx.from.id)) {
+    return ctx.answerCbQuery("Not authorized.", { show_alert: true });
+  }
+
+  await ctx.answerCbQuery("Checking with Roblox...");
+
+  const message = ctx.callbackQuery.message;
+  const chatId = message.chat.id;
+  const messageId = message.message_id;
+
+  try {
+    const result = await checkUsername(username);
+
+    const statusEmoji = {
+      AVAILABLE: "🟢",
+      TAKEN: "🔴",
+      INVALID: "⚪",
+      UNKNOWN: "🟠"
+    }[result.status] || "🟠";
+
+    const updatedText =
+      `🎮 ROBLOX USERNAME CHECK\n\n` +
+      `👤 Username: ${username}\n` +
+      `${statusEmoji} Result: ${result.status}\n` +
+      `📝 Details: ${result.message}\n\n` +
+      `Checked just now.`;
+
+    await ctx.telegram.editMessageText(
+      chatId,
+      messageId,
+      undefined,
+      updatedText
+    );
+
+    await ctx.telegram.sendMessage(
+      ctx.from.id,
+      `Roblox check result:\n\n` +
+      `Username: ${username}\n` +
+      `Result: ${result.status}\n` +
+      `Details: ${result.message}\n\n` +
+      `Signup page: https://www.roblox.com/`
+    );
+
+  } catch (error) {
+    console.error("TEST error:", error.message);
+
+    await ctx.telegram.sendMessage(
+      ctx.from.id,
+      `Could not check ${username}.\n` +
+      `Reason: ${error.message}`
+    );
+  }
+});
+
+bot.catch(error => {
+  console.error("Telegram bot error:", error);
+});
+
+bot.launch();
+
+console.log("Roblox Username Checker is running.");
+
+process.once("SIGINT", () => {
+  scanning = false;
+  bot.stop("SIGINT");
+});
+
+process.once("SIGTERM", () => {
+  scanning = false;
+  bot.stop("SIGTERM");
+});
