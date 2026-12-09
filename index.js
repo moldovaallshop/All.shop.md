@@ -1,418 +1,283 @@
 
 const { Telegraf, Markup } = require("telegraf");
-const express = require("express");
 
 const CONFIG = {
-  BOT_TOKEN:9067747394:AAGBrjX4tjErj_KXcSXN_9RXgHzG_83Vtgs process.env.BOT_TOKEN,
+  TOKEN:9067747394:AAGBrjX4tjErj_KXcSXN_9RXgHzG_83Vtgs process.env.BOT_TOKEN,
   API_ID:37117100 process.env.API_ID,
   API_HASH:48855fc87187d0ece714061 process.env.API_HASH,
-  CHANNEL_ID: process.env.CHANNEL_ID || "-1005887704755",
-  ADMIN_IDS: (process.env.ADMIN_IDS || "").split(",").map(x => x.trim()),
-  PORT: process.env.PORT || 3000,
-  PAGE_SIZE: 8,
-  MAX_GENERATION: 1000
+  CHANNEL: "-1005887704755",
+  ADMINS: (process.env.ADMIN_IDS || "7964154412")
+    .split(",").map(x => x.trim()).filter(Boolean)
 };
 
-if (!CONFIG.BOT_TOKEN) throw new Error("BOT_TOKEN missing");
+if (!CONFIG.TOKEN) {
+  console.error("BOT_TOKEN is missing!");
+  process.exit(1);
+}
 
-const bot = new Telegraf(CONFIG.BOT_TOKEN);
-const app = express();
+const bot = new Telegraf(CONFIG.TOKEN);
+const candidates = new Map();
+let nextId = 1;
 
-app.get("/", (_, res) => res.send("USERNAME HUNTER V9 ONLINE"));
-app.get("/health", (_, res) => res.json({ status: "ok" }));
-
-const database = new Map();
-const generated = new Set();
-const settings = new Map();
-
-const WORDS = [
-  "royal","nova","vanta","onyx","aura","zen","ghost","frost",
-  "lunar","solar","prime","elite","noble","silent","velvet",
-  "shadow","storm","drift","echo","orbit","void","crown",
-  "rare","pixel","cyber","neo","atlas","zenith","arctic",
-  "blaze","crystal","dream","eclipse","flare","glitch",
-  "legend","matrix","monarch","phantom","raven","reign",
-  "silver","stellar","vertex","vision","vortex","wave",
-  "wolf","xeno","zeno","royale","mythic","lucid","cosmic",
-  "fable","legacy","prime","heaven","midnight","aether",
-  "frosty","velocity","infinite","mirage","seraph","onyx"
-];
-
-const PREFIXES = [
-  "the","real","its","im","neo","x","my","mr","not",
-  "official","only","hey","ultra","super"
-];
-
-const SUFFIXES = [
-  "x","xo","hq","io","one","era","zone","world",
-  "club","hub","pro","v","99","7","01"
+const words = [
+  "nova","vex","zen","neo","void","lunar","pixel","ghost",
+  "prime","royal","orbit","alpha","frost","cloud","rapid",
+  "cyber","nexus","drift","echo","shadow","blaze","storm",
+  "matrix","vertex","quantum","silent","legend","vision",
+  "phantom","stellar","infinite","crystal","night","vortex",
+  "hunter","silver","golden","arctic","velvet","astral"
 ];
 
 function isAdmin(ctx) {
-  return CONFIG.ADMIN_IDS.includes(String(ctx.from?.id));
-}
-
-function getSettings(id) {
-  if (!settings.has(id)) {
-    settings.set(id, {
-      style: "ALL",
-      minLength: 5,
-      maxLength: 32,
-      minQuality: 0,
-      waiting: null
-    });
-  }
-  return settings.get(id);
-}
-
-function random(array) {
-  return array[Math.floor(Math.random() * array.length)];
-}
-
-function valid(name) {
-  return /^[a-zA-Z][a-zA-Z0-9_]{4,31}$/.test(name);
+  return CONFIG.ADMINS.includes(String(ctx.from.id));
 }
 
 function quality(name) {
-  let score = 40;
-
+  let score = 50;
   if (name.length <= 6) score += 20;
   else if (name.length <= 9) score += 12;
-
-  if (!/[0-9]/.test(name)) score += 8;
+  if (!/[0-9]/.test(name)) score += 10;
   if (!name.includes("_")) score += 5;
-  if (/(.)\1/.test(name)) score -= 5;
-  if (name.length > 15) score -= 8;
-
-  if (/royal|nova|onyx|vanta|zen|prime/i.test(name)) {
-    score += 10;
-  }
-
+  if (/(.)\1\1/.test(name)) score -= 15;
   return Math.max(0, Math.min(100, score));
 }
 
-function generateName(style) {
-  const a = random(WORDS);
-  const b = random(WORDS);
-
-  switch (style) {
-    case "SHORT":
-      return a.slice(0, 5) + random(["x", "v", "io"]);
-    case "PREFIX":
-      return random(PREFIXES) + a;
-    case "COMBO":
-      return a + b;
-    case "CLEAN":
-      return a + random(["", "x", "io", "hq"]);
-    default:
-      return random([
-        a,
-        a + random(SUFFIXES),
-        random(PREFIXES) + a,
-        a + b,
-        a + "_" + b
-      ]);
-  }
-}
-
-function addGenerated(amount, id) {
-  const cfg = getSettings(id);
-  let count = 0;
+function generate(count) {
+  let added = 0;
   let attempts = 0;
 
-  while (count < amount && attempts < amount * 30) {
+  while (added < count && attempts < count * 30) {
     attempts++;
 
-    const name = generateName(cfg.style).toLowerCase();
+    const a = words[Math.floor(Math.random() * words.length)];
+    const b = words[Math.floor(Math.random() * words.length)];
 
-    if (!valid(name)) continue;
-    if (name.length < cfg.minLength) continue;
-    if (name.length > cfg.maxLength) continue;
-    if (quality(name) < cfg.minQuality) continue;
-    if (generated.has(name)) continue;
+    const options = [
+      a + b,
+      a + Math.floor(10 + Math.random() * 90),
+      a.slice(0, 3) + b.slice(0, 3),
+      a + "_" + b.slice(0, 3)
+    ];
 
-    generated.add(name);
+    const name = options[Math.floor(Math.random() * options.length)];
 
-    database.set(name, {
+    if (name.length < 5 || name.length > 32) continue;
+    if ([...candidates.values()].some(c => c.name === name)) continue;
+
+    candidates.set(nextId, {
+      id: nextId,
       name,
-      quality: quality(name),
-      status: "PENDING",
-      availability: "NOT CHECKED",
-      created: new Date().toISOString()
+      score: quality(name),
+      status: "UNVERIFIED"
     });
 
-    count++;
+    nextId++;
+    added++;
   }
 
-  return count;
+  return added;
 }
 
-function mainMenu() {
-  return Markup.inlineKeyboard([
-    [
-      Markup.button.callback("⚡ Generate 100", "gen:100"),
-      Markup.button.callback("🔥 Generate 500", "gen:500")
-    ],
-    [Markup.button.callback("💎 Generate 1000", "gen:1000")],
-    [
-      Markup.button.callback("📋 Candidates", "list:0"),
-      Markup.button.callback("🎛 Filters", "filters")
-    ],
-    [
-      Markup.button.callback("📊 Statistics", "stats"),
-      Markup.button.callback("ℹ️ Help", "help")
-    ]
-  ]);
-}
+const mainMenu = () => Markup.inlineKeyboard([
+  [
+    Markup.button.callback("Generate 25", "GEN_25"),
+    Markup.button.callback("Generate 100", "GEN_100")
+  ],
+  [Markup.button.callback("Candidates", "LIST_0")],
+  [Markup.button.callback("Statistics", "STATS")]
+]);
 
-function itemButtons(name) {
-  return Markup.inlineKeyboard([
-    [
-      Markup.button.callback("✅ Approve", `approve:${name}`),
-      Markup.button.callback("❌ Reject", `reject:${name}`)
-    ],
-    [
-      Markup.button.callback("🟢 Mark available", `available:${name}`),
-      Markup.button.callback("🔴 Mark taken", `taken:${name}`)
-    ]
-  ]);
-}
-
-bot.start(ctx => {
-  if (!isAdmin(ctx)) return ctx.reply("Admin only.");
-
-  return ctx.reply(
-    "💎 USERNAME HUNTER V9\n\nGenerator + Candidate Manager\n\nAvailability is manually verified.",
-    mainMenu()
-  );
+bot.start(async ctx => {
+  if (!isAdmin(ctx)) return ctx.reply("Access denied.");
+  return ctx.reply("USERNAME HUNTER\n\nChoose an option:", mainMenu());
 });
 
-bot.action("menu", async ctx => {
-  await ctx.answerCbQuery();
+bot.command("menu", async ctx => {
   if (!isAdmin(ctx)) return;
   return ctx.reply("Main menu:", mainMenu());
 });
 
-bot.action(/^gen:(100|500|1000)$/, async ctx => {
-  await ctx.answerCbQuery();
+bot.command("help", async ctx => {
   if (!isAdmin(ctx)) return;
-
-  const amount = Number(ctx.match[1]);
-  const count = addGenerated(amount, ctx.from.id);
-
   return ctx.reply(
-    `⚡ GENERATION COMPLETE\n\nRequested: ${amount}\nCreated: ${count}\nUnique total: ${generated.size}\n\nAvailability: NOT CHECKED`,
-    mainMenu()
+    "Use Generate to create username ideas.\n" +
+    "Open Candidates to review them.\n" +
+    "Mark availability manually before publishing."
   );
 });
 
-bot.action("filters", async ctx => {
-  await ctx.answerCbQuery();
-  if (!isAdmin(ctx)) return;
+bot.action(/^GEN_(25|100)$/, async ctx => {
+  if (!isAdmin(ctx)) return ctx.answerCbQuery("Access denied");
 
-  return ctx.reply(
-    "🎛 GENERATOR FILTERS",
+  const count = Number(ctx.match[1]);
+  const added = generate(count);
+
+  await ctx.answerCbQuery("Generated!");
+  return ctx.editMessageText(
+    `Generated ${added} username ideas.\nAll are unverified.`,
     Markup.inlineKeyboard([
-      [Markup.button.callback("All styles", "style:ALL")],
-      [Markup.button.callback("Short", "style:SHORT")],
-      [Markup.button.callback("Prefix", "style:PREFIX")],
-      [Markup.button.callback("Combinations", "style:COMBO")],
-      [Markup.button.callback("Clean", "style:CLEAN")],
-      [Markup.button.callback("Quality", "quality")],
-      [Markup.button.callback("Length", "length")],
-      [Markup.button.callback("⬅️ Menu", "menu")]
+      [Markup.button.callback("View candidates", "LIST_0")],
+      [Markup.button.callback("Main menu", "MENU")]
     ])
   );
 });
 
-bot.action(/^style:(ALL|SHORT|PREFIX|COMBO|CLEAN)$/, async ctx => {
+bot.action("MENU", async ctx => {
+  if (!isAdmin(ctx)) return ctx.answerCbQuery("Access denied");
   await ctx.answerCbQuery();
-  if (!isAdmin(ctx)) return;
-
-  getSettings(ctx.from.id).style = ctx.match[1];
-  return ctx.reply(`Style changed to ${ctx.match[1]}.`, mainMenu());
+  return ctx.editMessageText("USERNAME HUNTER", mainMenu());
 });
 
-bot.action("quality", async ctx => {
-  await ctx.answerCbQuery();
-  if (!isAdmin(ctx)) return;
-
-  getSettings(ctx.from.id).waiting = "quality";
-  return ctx.reply("Send minimum quality from 0 to 100.");
-});
-
-bot.action("length", async ctx => {
-  await ctx.answerCbQuery();
-  if (!isAdmin(ctx)) return;
-
-  getSettings(ctx.from.id).waiting = "length";
-  return ctx.reply("Send minimum and maximum length, e.g. 5 12.");
-});
-
-bot.action(/^list:(\d+)$/, async ctx => {
-  await ctx.answerCbQuery();
-  if (!isAdmin(ctx)) return;
+bot.action(/^LIST_(\d+)$/, async ctx => {
+  if (!isAdmin(ctx)) return ctx.answerCbQuery("Access denied");
 
   const page = Number(ctx.match[1]);
-  const all = [...database.values()];
-  const start = page * CONFIG.PAGE_SIZE;
-  const selected = all.slice(start, start + CONFIG.PAGE_SIZE);
+  const all = [...candidates.values()].sort((a, b) => b.score - a.score);
+  const size = 5;
+  const items = all.slice(page * size, (page + 1) * size);
 
-  if (!selected.length) return ctx.reply("No candidates on this page.");
-
-  for (const item of selected) {
-    await ctx.reply(
-      `@${item.name}\nQuality: ${item.quality}/100\nStatus: ${item.status}\nAvailability: ${item.availability}`,
-      itemButtons(item.name)
-    );
-  }
+  const rows = items.map(c => [
+    Markup.button.callback(
+      `@${c.name} | ${c.score}/100`,
+      `VIEW_${c.id}`
+    )
+  ]);
 
   const nav = [];
-
   if (page > 0) {
-    nav.push(Markup.button.callback("⬅️ Previous", `list:${page - 1}`));
+    nav.push(Markup.button.callback("Previous", `LIST_${page - 1}`));
   }
-
-  if (start + CONFIG.PAGE_SIZE < all.length) {
-    nav.push(Markup.button.callback("Next ➡️", `list:${page + 1}`));
+  if ((page + 1) * size < all.length) {
+    nav.push(Markup.button.callback("Next", `LIST_${page + 1}`));
   }
+  if (nav.length) rows.push(nav);
 
-  if (nav.length) await ctx.reply("Pages:", Markup.inlineKeyboard([nav]));
+  rows.push([Markup.button.callback("Main menu", "MENU")]);
+
+  await ctx.answerCbQuery();
+
+  return ctx.editMessageText(
+    items.length
+      ? `Candidates: ${all.length}\nPage ${page + 1}\nSelect a username:`
+      : "No candidates yet. Generate some first.",
+    Markup.inlineKeyboard(rows)
+  );
 });
 
-bot.action(/^available:(.+)$/, async ctx => {
+bot.action(/^VIEW_(\d+)$/, async ctx => {
+  if (!isAdmin(ctx)) return ctx.answerCbQuery("Access denied");
+
+  const c = candidates.get(Number(ctx.match[1]));
+  if (!c) return ctx.answerCbQuery("Candidate not found");
+
   await ctx.answerCbQuery();
-  if (!isAdmin(ctx)) return;
 
-  const item = database.get(ctx.match[1]);
-  if (!item) return ctx.reply("Candidate not found.");
-
-  item.availability = "MANUALLY VERIFIED AVAILABLE";
-  return ctx.reply(`Marked @${item.name} as manually verified available.`);
+  return ctx.editMessageText(
+    `Username: @${c.name}\nQuality: ${c.score}/100\nStatus: ${c.status}`,
+    Markup.inlineKeyboard([
+      [Markup.button.callback("Mark available", `AVAILABLE_${c.id}`)],
+      [Markup.button.callback("Mark taken", `TAKEN_${c.id}`)],
+      [Markup.button.callback("Publish to channel", `PUBLISH_${c.id}`)],
+      [Markup.button.callback("Back", "LIST_0")]
+    ])
+  );
 });
 
-bot.action(/^taken:(.+)$/, async ctx => {
-  await ctx.answerCbQuery();
-  if (!isAdmin(ctx)) return;
+bot.action(/^AVAILABLE_(\d+)$/, async ctx => {
+  if (!isAdmin(ctx)) return ctx.answerCbQuery("Access denied");
 
-  const item = database.get(ctx.match[1]);
-  if (!item) return ctx.reply("Candidate not found.");
+  const c = candidates.get(Number(ctx.match[1]));
+  if (!c) return ctx.answerCbQuery("Not found");
 
-  item.availability = "TAKEN";
-  return ctx.reply(`Marked @${item.name} as taken.`);
+  c.status = "AVAILABLE";
+  await ctx.answerCbQuery("Marked available");
+
+  return ctx.editMessageText(
+    `@${c.name}\nQuality: ${c.score}/100\nStatus: AVAILABLE`,
+    Markup.inlineKeyboard([
+      [Markup.button.callback("Publish", `PUBLISH_${c.id}`)],
+      [Markup.button.callback("Back", `VIEW_${c.id}`)]
+    ])
+  );
 });
 
-bot.action(/^approve:(.+)$/, async ctx => {
-  await ctx.answerCbQuery();
-  if (!isAdmin(ctx)) return;
+bot.action(/^TAKEN_(\d+)$/, async ctx => {
+  if (!isAdmin(ctx)) return ctx.answerCbQuery("Access denied");
 
-  const item = database.get(ctx.match[1]);
+  const c = candidates.get(Number(ctx.match[1]));
+  if (!c) return ctx.answerCbQuery("Not found");
 
-  if (!item || item.status !== "PENDING") {
-    return ctx.reply("Candidate not found or already processed.");
-  }
+  c.status = "TAKEN";
+  await ctx.answerCbQuery("Marked taken");
 
-  if (item.availability !== "MANUALLY VERIFIED AVAILABLE") {
-    return ctx.reply("First manually verify availability in Telegram.");
+  return ctx.editMessageText(
+    `@${c.name}\nStatus: TAKEN`,
+    Markup.inlineKeyboard([
+      [Markup.button.callback("Back", `VIEW_${c.id}`)]
+    ])
+  );
+});
+
+bot.action(/^PUBLISH_(\d+)$/, async ctx => {
+  if (!isAdmin(ctx)) return ctx.answerCbQuery("Access denied");
+
+  const c = candidates.get(Number(ctx.match[1]));
+  if (!c) return ctx.answerCbQuery("Not found");
+
+  if (c.status !== "AVAILABLE") {
+    return ctx.answerCbQuery(
+      "Manually mark available first.",
+      { show_alert: true }
+    );
   }
 
   try {
     await ctx.telegram.sendMessage(
-      CONFIG.CHANNEL_ID,
-      `✅ VERIFIED CANDIDATE\n\n@${item.name}\nQuality: ${item.quality}/100`
+      CONFIG.CHANNEL,
+      `Verified manually available\n\n@${c.name}\nQuality: ${c.score}/100`
     );
 
-    item.status = "APPROVED";
-    return ctx.reply(`Published @${item.name}.`);
-  } catch (error) {
-    console.error(error);
-    return ctx.reply("Publishing failed. Check channel permissions.");
+    c.status = "PUBLISHED";
+    await ctx.answerCbQuery("Published!");
+
+    return ctx.editMessageText(`Successfully published @${c.name}`);
+  } catch (err) {
+    console.error("Publishing error:", err.message);
+    return ctx.answerCbQuery(
+      "Publishing failed. Check bot channel permissions.",
+      { show_alert: true }
+    );
   }
 });
 
-bot.action(/^reject:(.+)$/, async ctx => {
+bot.action("STATS", async ctx => {
+  if (!isAdmin(ctx)) return ctx.answerCbQuery("Access denied");
+
+  const all = [...candidates.values()];
+
   await ctx.answerCbQuery();
-  if (!isAdmin(ctx)) return;
 
-  const item = database.get(ctx.match[1]);
-  if (!item) return ctx.reply("Candidate not found.");
-
-  item.status = "REJECTED";
-  return ctx.reply(`Rejected @${item.name}.`);
-});
-
-bot.action("stats", async ctx => {
-  await ctx.answerCbQuery();
-  if (!isAdmin(ctx)) return;
-
-  const all = [...database.values()];
-  const count = status => all.filter(x => x.status === status).length;
-
-  return ctx.reply(
-    `📊 STATISTICS\n\nTotal: ${all.length}\nPending: ${count("PENDING")}\nApproved: ${count("APPROVED")}\nRejected: ${count("REJECTED")}\nUnique generated: ${generated.size}`
+  return ctx.editMessageText(
+    `STATISTICS\n\n` +
+    `Total: ${all.length}\n` +
+    `Available: ${all.filter(c => c.status === "AVAILABLE").length}\n` +
+    `Taken: ${all.filter(c => c.status === "TAKEN").length}\n` +
+    `Published: ${all.filter(c => c.status === "PUBLISHED").length}\n` +
+    `Unverified: ${all.filter(c => c.status === "UNVERIFIED").length}`,
+    Markup.inlineKeyboard([
+      [Markup.button.callback("Main menu", "MENU")]
+    ])
   );
 });
 
-bot.action("help", async ctx => {
-  await ctx.answerCbQuery();
-  if (!isAdmin(ctx)) return;
+bot.catch(err => console.error("Bot error:", err));
 
-  return ctx.reply(
-    "Generate candidates, adjust filters, review quality, manually check availability in Telegram, then approve or reject.\n\nQuality scores are estimates, not market values or availability guarantees."
-  );
-});
-
-bot.on("text", async ctx => {
-  if (!isAdmin(ctx)) return;
-
-  const cfg = getSettings(ctx.from.id);
-  const input = ctx.message.text.trim();
-
-  if (cfg.waiting === "quality") {
-    cfg.waiting = null;
-    const n = Number(input);
-
-    if (!Number.isInteger(n) || n < 0 || n > 100) {
-      return ctx.reply("Enter a number between 0 and 100.");
-    }
-
-    cfg.minQuality = n;
-    return ctx.reply(`Minimum quality: ${n}`, mainMenu());
-  }
-
-  if (cfg.waiting === "length") {
-    cfg.waiting = null;
-    const values = input.split(/\s+/).map(Number);
-
-    if (
-      values.length !== 2 ||
-      !values.every(Number.isInteger) ||
-      values[0] < 5 ||
-      values[1] > 32 ||
-      values[0] > values[1]
-    ) {
-      return ctx.reply("Example: 5 12");
-    }
-
-    cfg.minLength = values[0];
-    cfg.maxLength = values[1];
-
-    return ctx.reply(
-      `Length filter: ${values[0]}–${values[1]}`,
-      mainMenu()
-    );
-  }
-
-  return ctx.reply("Use the buttons below.", mainMenu());
-});
-
-app.listen(CONFIG.PORT, "0.0.0.0", () => {
-  console.log("Web server running");
-});
-
-bot.launch().then(() => {
-  console.log("USERNAME HUNTER V9 started");
-}).catch(console.error);
+bot.launch()
+  .then(() => console.log("USERNAME HUNTER STARTED"))
+  .catch(err => {
+    console.error("START FAILED:", err.message);
+    process.exit(1);
+  });
 
 process.once("SIGINT", () => bot.stop("SIGINT"));
 process.once("SIGTERM", () => bot.stop("SIGTERM"));
