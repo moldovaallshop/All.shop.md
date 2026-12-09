@@ -1,1 +1,14 @@
 
+{
+  "name": "username-hunter-v9",
+  "version": "9.0.0",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "telegraf": "^4.16.3",
+    "express": "^5.1.0"
+  }
+}
+
